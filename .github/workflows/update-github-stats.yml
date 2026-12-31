@@ -1,0 +1,55 @@
+name: Update GitHub activity stats
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Fetch contribution and repository stats
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          from_date="$(date -u -d '365 days ago' +'%Y-%m-%d')"
+          days_since_sunday="$(date -u -d "$from_date" +%w)"
+          from="$(date -u -d "$from_date -$days_since_sunday days" +'%Y-%m-%dT00:00:00Z')"
+          to="$(date -u +'%Y-%m-%dT23:59:59Z')"
+          updated_at="$(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          query='query($from: DateTime!, $to: DateTime!) { user(login: "Ketanj20") { contributionsCollection(from: $from, to: $to) { contributionCalendar { totalContributions weeks { contributionDays { date contributionCount } } } } } }'
+
+          contributions="$(gh api graphql -f query="$query" -F from="$from" -F to="$to")"
+          repositories="$(gh api users/Ketanj20 --jq .public_repos)"
+          stats="$(jq -c \
+            --arg updatedAt "$updated_at" \
+            --argjson repositories "$repositories" \
+            '{contributions: .data.user.contributionsCollection.contributionCalendar.totalContributions,
+              repositories: $repositories,
+              updatedAt: $updatedAt,
+              days: [.data.user.contributionsCollection.contributionCalendar.weeks[].contributionDays[]
+                | {key: .date, value: .contributionCount}] | from_entries}' <<< "$contributions")"
+
+          if [ -f github-stats.json ] && jq -e --argjson latest "$stats" \
+            '.contributions == $latest.contributions
+             and .repositories == $latest.repositories
+             and .days == $latest.days' github-stats.json >/dev/null; then
+            echo "GitHub stats have not changed."
+            exit 0
+          fi
+
+          printf '%s\n' "$stats" | jq . > github-stats.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add github-stats.json
+          git commit -m "Update GitHub activity stats"
+          git push
